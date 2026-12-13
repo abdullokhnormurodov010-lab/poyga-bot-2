@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Sinfdoshlar Poygasi</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+        body {
+            background: #0b0e14; color: #fff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden; display: flex; justify-content: center; align-items: center;
+            height: 100vh; height: 100dvh;
+        }
+        #gameContainer {
+            position: relative; width: 100%; max-width: 450px;
+            height: 100vh; height: 100dvh;
+            background: #161b26; box-shadow: 0 0 40px rgba(0, 240, 255, 0.15); overflow: hidden;
+        }
+        #gameContainer.shake { animation: shake 0.4s; }
+        @keyframes shake {
+            0%, 100% { transform: translate(0, 0); }
+            20% { transform: translate(-8px, 5px); }
+            40% { transform: translate(7px, -6px); }
+            60% { transform: translate(-6px, -4px); }
+            80% { transform: translate(5px, 6px); }
+        }
+        canvas { display: block; width: 100%; height: 100%; }
+        #ui {
+            position: absolute; top: 15px; left: 15px; right: 15px;
+            display: flex; justify-content: space-between; align-items: center;
+            pointer-events: none; z-index: 5;
+        }
+        .badge {
+            background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.4);
+            padding: 8px 14px; border-radius: 12px; font-weight: bold; font-size: 14px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+        }
+        .score-text { color: #38bdf8; font-size: 18px; }
+        #overlay {
+            position: absolute; inset: 0; background: rgba(11, 14, 20, 0.9);
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            text-align: center; padding: 25px; z-index: 10;
+        }
+        h1 {
+            font-size: 32px; margin-bottom: 10px;
+            background: linear-gradient(90deg, #38bdf8, #818cf8);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+            text-transform: uppercase; letter-spacing: 1px;
+        }
+        p { color: #94a3b8; margin-bottom: 25px; font-size: 15px; line-height: 1.5; }
+        .btn {
+            background: linear-gradient(135deg, #0284c7, #4f46e5); color: white; border: none;
+            padding: 15px 40px; font-size: 18px; font-weight: bold; border-radius: 14px;
+            cursor: pointer; box-shadow: 0 0 20px rgba(56, 189, 248, 0.5); transition: transform 0.15s;
+        }
+        .btn:active { transform: scale(0.95); }
+        #finalScore { font-size: 22px; color: #fbbf24; margin-bottom: 8px; font-weight: bold; display: none; }
+        #bestScore { font-size: 16px; color: #38bdf8; margin-bottom: 20px; display: none; }
+        #sendStatus { font-size: 14px; color: #94a3b8; margin-bottom: 18px; display: none; }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <div id="ui">
+        <div class="badge" id="playerName">🏎️ Poygachi</div>
+        <div class="badge">Ball: <span class="score-text" id="score">0</span></div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="overlay">
+        <h1 id="title">Sinf Poygasi</h1>
+        <div id="finalScore">Natija: 0</div>
+        <div id="bestScore">Rekord: 0</div>
+        <div id="sendStatus"></div>
+        <p id="desc">Mashinani boshqarish uchun ekranni chapga/o‘ngga suring yoki strelkalardan foydalaning. Oltin tangalarni yig‘ing!</p>
+        <button class="btn" id="startBtn" type="button">BOSHLASH</button>
+    </div>
+</div>
+
+<script>
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) {
+        try {
+            tg.ready();
+            tg.expand();
+            if (tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.first_name) {
+                document.getElementById('playerName').innerText = "🏎️ " + tg.initDataUnsafe.user.first_name;
+            }
+        } catch (err) {}
+    }
+
+    // Telegram Game: bot havola ichiga o'yinchi ma'lumotlarini qo'shib beradi
+    const params = new URLSearchParams(location.search);
+    const API = params.get('api') || '';
+    if (params.get('n')) {
+        document.getElementById('playerName').innerText = "🏎️ " + params.get('n');
+    }
+    // Server uxlab qolgan bo'lsa, uni uyg'otib qo'yamiz
+    if (API) { try { fetch(API + '/').catch(() => {}); } catch (err) {} }
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const container = document.getElementById('gameContainer');
+    const scoreEl = document.getElementById('score');
+    const overlay = document.getElementById('overlay');
+    const startBtn = document.getElementById('startBtn');
+    const titleEl = document.getElementById('title');
+    const descEl = document.getElementById('desc');
+    const finalScoreEl = document.getElementById('finalScore');
+    const bestScoreEl = document.getElementById('bestScore');
+
+    let width = 400;
+    let height = 700;
+
+    function resize() {
+        width = canvas.width = container.clientWidth || 400;
+        height = canvas.height = container.clientHeight || 700;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Rekord (xotirada saqlanadi)
+    let best = 0;
+    try { best = Number(localStorage.getItem('poyga_best') || 0); } catch (err) {}
+
+    function drawRoundRect(x, y, w, h, r) {
+        const radius = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + radius, y);
+        ctx.arcTo(x + w, y, x + w, y + h, radius);
+        ctx.arcTo(x + w, y + h, x, y + h, radius);
+        ctx.arcTo(x, y + h, x, y, radius);
+        ctx.arcTo(x, y, x + w, y, radius);
+        ctx.closePath();
+    }
+
+    let isPlaying = false;
+    let animId = null;
+    let score = 0;
+    let speed = 6;
+    let roadOffset = 0;
+    let lastTime = 0;
+    let enemyTimer = 0;
+    let coinTimer = 0;
+    let nitroTimer = 0;
+
+    const player = { x: width / 2, y: height - 130, w: 46, h: 84, targetX: width / 2, color: '#38bdf8' };
+
+    let enemies = [];
+    let coins = [];
+    let particles = [];
+
+    const keys = { ArrowLeft: false, ArrowRight: false };
+    window.addEventListener('keydown', e => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') keys[e.key] = true;
+    });
+    window.addEventListener('keyup', e => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') keys[e.key] = false;
+    });
+
+    let isPointerDown = false;
+    function handleMove(clientX) {
+        const rect = canvas.getBoundingClientRect();
+        const relX = clientX - rect.left;
+        player.targetX = Math.max(48, Math.min(width - 48, relX));
+    }
+
+    canvas.addEventListener('touchstart', e => {
+        if (e.touches && e.touches.length > 0) {
+            isPointerDown = true;
+            handleMove(e.touches[0].clientX);
+        }
+    }, { passive: true });
+    canvas.addEventListener('touchmove', e => {
+        if (isPointerDown && e.touches && e.touches.length > 0) handleMove(e.touches[0].clientX);
+    }, { passive: true });
+    canvas.addEventListener('touchend', () => { isPointerDown = false; });
+    canvas.addEventListener('mousedown', e => { isPointerDown = true; handleMove(e.clientX); });
+    canvas.addEventListener('mousemove', e => { if (isPointerDown) handleMove(e.clientX); });
+    window.addEventListener('mouseup', () => { isPointerDown = false; });
+
+    function drawCar(x, y, w, h, mainColor, isPlayer = false) {
+        ctx.save();
+        ctx.translate(x, y);
+
+        ctx.shadowColor = isPlayer ? 'rgba(56, 189, 248, 0.6)' : 'rgba(0, 0, 0, 0.5)';
+        ctx.shadowBlur = isPlayer ? 18 : 10;
+
+        // G'ildiraklar
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(-w / 2 - 4, -h / 2 + 12, 6, 18);
+        ctx.fillRect(w / 2 - 2, -h / 2 + 12, 6, 18);
+        ctx.fillRect(-w / 2 - 4, h / 2 - 30, 6, 18);
+        ctx.fillRect(w / 2 - 2, h / 2 - 30, 6, 18);
+
+        // Kuzov
+        const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
+        grad.addColorStop(0, mainColor);
+        grad.addColorStop(1, '#1e293b');
+        ctx.fillStyle = grad;
+        drawRoundRect(-w / 2, -h / 2, w, h, 12);
+        ctx.fill();
+
+        // Oyna
+        ctx.fillStyle = '#020617';
+        drawRoundRect(-w / 2 + 6, -h / 2 + 20, w - 12, 22, 6);
+        ctx.fill();
+        drawRoundRect(-w / 2 + 8, h / 2 - 24, w - 16, 14, 4);
+        ctx.fill();
+
+        // Faralar
+        ctx.shadowBlur = 12;
+        if (isPlayer) {
+            ctx.fillStyle = 'rgba(255, 255, 220, 0.22)';
+            ctx.beginPath();
+            ctx.moveTo(-w / 2 + 8, -h / 2);
+            ctx.lineTo(-w / 2 - 15, -h / 2 - 85);
+            ctx.lineTo(w / 2 + 15, -h / 2 - 85);
+            ctx.lineTo(w / 2 - 8, -h / 2);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.fillStyle = '#fef08a';
+            ctx.fillRect(-w / 2 + 6, -h / 2, 8, 4);
+            ctx.fillRect(w / 2 - 14, -h / 2, 8, 4);
+        } else {
+            ctx.fillStyle = '#ef4444';
+            ctx.fillRect(-w / 2 + 6, h / 2 - 4, 9, 4);
+            ctx.fillRect(w / 2 - 15, h / 2 - 4, 9, 4);
+        }
+        ctx.restore();
+    }
+
+    function getLanes() { return [width * 0.22, width * 0.5, width * 0.78]; }
+
+    // Yo'lakda yaqin joyda raqib bormi?
+    function laneBusy(laneX, zone) {
+        return enemies.some(e => Math.abs(e.x - laneX) < 5 && e.y < zone);
+    }
+
+    function spawnEnemy() {
+        const lanes = getLanes();
+        const laneX = lanes[Math.floor(Math.random() * lanes.length)];
+        // Hamma 3 yo'lak to'silib qolmasin
+        const busyCount = lanes.filter(l => l === laneX || laneBusy(l, 300)).length;
+        if (busyCount >= 3) return;
+        const colors = ['#ef4444', '#f97316', '#a855f7', '#ec4899'];
+        enemies.push({
+            x: laneX, y: -100, w: 44, h: 82,
+            speed: speed * (0.55 + Math.random() * 0.25),
+            color: colors[Math.floor(Math.random() * colors.length)]
+        });
+    }
+
+    function spawnCoin() {
+        const lanes = getLanes().filter(l => !laneBusy(l, 220));
+        if (lanes.length === 0) return;
+        const laneX = lanes[Math.floor(Math.random() * lanes.length)];
+        coins.push({ x: laneX, y: -50, r: 14 });
+    }
+
+    function createNitro() {
+        particles.push({
+            x: player.x + (Math.random() - 0.5) * 14,
+            y: player.y + player.h / 2 + 5,
+            vy: 4 + Math.random() * 3,
+            life: 1,
+            color: Math.random() > 0.5 ? '#38bdf8' : '#818cf8'
+        });
+    }
+
+    function startGame() {
+        resize();
+        score = 0;
+        speed = 6.5;
+        enemyTimer = 0;
+        coinTimer = 0;
+        nitroTimer = 0;
+        enemies = [];
+        coins = [];
+        particles = [];
+        player.x = width / 2;
+        player.targetX = width / 2;
+        player.y = height - 130;
+        scoreEl.innerText = '0';
+        overlay.style.display = 'none';
+        container.classList.remove('shake');
+        isPlaying = true;
+
+        if (animId) cancelAnimationFrame(animId);
+        lastTime = 0;
+        animId = requestAnimationFrame(loop);
+    }
+
+    function gameOver() {
+        isPlaying = false;
+        if (animId) cancelAnimationFrame(animId);
+
+        const finalScore = Math.floor(score);
+        const newRecord = finalScore > best;
+        if (newRecord) {
+            best = finalScore;
+            try { localStorage.setItem('poyga_best', String(best)); } catch (err) {}
+        }
+
+        if (tg && tg.HapticFeedback) {
+            try { tg.HapticFeedback.notificationOccurred('error'); } catch (err) {}
+        }
+
+        // Ekran silkinishi
+        container.classList.remove('shake');
+        void container.offsetWidth;
+        container.classList.add('shake');
+
+        titleEl.innerText = newRecord ? "Yangi rekord!" : "Avariya!";
+        finalScoreEl.innerText = "To‘plangan ball: " + finalScore;
+        finalScoreEl.style.display = 'block';
+        bestScoreEl.innerText = "Rekord: " + best;
+        bestScoreEl.style.display = 'block';
+        descEl.innerText = "Yana urinib ko‘rasizmi? Sinfdoshlaringizdan o‘zib keting!";
+        startBtn.innerText = "QAYTA O‘YNASH";
+        overlay.style.display = 'flex';
+        submitScore(finalScore);
+    }
+
+    const sendStatus = document.getElementById('sendStatus');
+    function setStatus(t) {
+        sendStatus.innerText = t;
+        sendStatus.style.display = t ? 'block' : 'none';
+    }
+
+    async function submitScore(s) {
+        if (!API || !params.get('s')) { setStatus(''); return; }
+        setStatus('Natija yuborilmoqda...');
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const r = await fetch(API + '/score', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain' },
+                    body: JSON.stringify({
+                        u: params.get('u'), c: params.get('c'), m: params.get('m'),
+                        i: params.get('i'), s: params.get('s'), score: s
+                    })
+                });
+                const d = await r.json();
+                if (d.ok) { setStatus('✅ Natija guruh reytingiga yuborildi'); return; }
+            } catch (err) {}
+            await new Promise(res => setTimeout(res, 3000));
+        }
+        setStatus('⚠️ Natija yuborilmadi. Qayta o‘ynab ko‘ring');
+    }
+
+    function loop(t) {
+        if (!isPlaying) return;
+
+        // Delta-time: har qanday ekran chastotasida bir xil tezlik (60 FPS = 1)
+        if (!lastTime) lastTime = t;
+        const dt = Math.min((t - lastTime) / 16.67, 2.5);
+        lastTime = t;
+
+        // Asfalt foni
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(0, 0, width, height);
+
+        // Yo'l chetlari
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, 22, height);
+        ctx.fillRect(width - 22, 0, 22, height);
+
+        // Neon chetki chiziqlar
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(20, 0, 3, height);
+        ctx.fillRect(width - 23, 0, 3, height);
+
+        // Harakatlanuvchi chiziqlar
+        roadOffset = (roadOffset + speed * dt) % 60;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([30, 30]);
+        ctx.lineDashOffset = -roadOffset;
+        [width * 0.36, width * 0.64].forEach(lineX => {
+            ctx.beginPath();
+            ctx.moveTo(lineX, 0);
+            ctx.lineTo(lineX, height);
+            ctx.stroke();
+        });
+        ctx.setLineDash([]);
+
+        // O'yinchi harakati
+        if (keys.ArrowLeft) player.targetX -= 7 * dt;
+        if (keys.ArrowRight) player.targetX += 7 * dt;
+        player.targetX = Math.max(48, Math.min(width - 48, player.targetX));
+        player.x += (player.targetX - player.x) * Math.min(1, 0.18 * dt);
+
+        // Nitro zarralari
+        nitroTimer += dt;
+        if (nitroTimer >= 2) { nitroTimer = 0; createNitro(); }
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.y += p.vy * dt;
+            p.life -= 0.06 * dt;
+            if (p.life <= 0) { particles.splice(i, 1); continue; }
+            ctx.fillStyle = p.color;
+            ctx.globalAlpha = Math.max(0, p.life);
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 5 * p.life, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        // O'yinchi mashinasi
+        drawCar(player.x, player.y, player.w, player.h, player.color, true);
+
+        // Raqib mashinalar
+        enemyTimer += dt;
+        if (enemyTimer >= Math.max(35, Math.floor(75 - speed * 2))) {
+            enemyTimer = 0;
+            spawnEnemy();
+        }
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            const e = enemies[i];
+            e.y += (speed - e.speed + 4) * dt;
+            drawCar(e.x, e.y, e.w, e.h, e.color, false);
+
+            if (Math.abs(player.x - e.x) < (player.w + e.w) * 0.42 &&
+                Math.abs(player.y - e.y) < (player.h + e.h) * 0.44) {
+                gameOver();
+                return;
+            }
+            if (e.y > height + 100) enemies.splice(i, 1);
+        }
+
+        // Tangalar
+        coinTimer += dt;
+        if (coinTimer >= 90) { coinTimer = 0; spawnCoin(); }
+        for (let i = coins.length - 1; i >= 0; i--) {
+            const c = coins[i];
+            c.y += speed * dt;
+
+            ctx.save();
+            ctx.shadowColor = '#fbbf24';
+            ctx.shadowBlur = 15;
+            ctx.fillStyle = '#fbbf24';
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#fef3c7';
+            ctx.font = 'bold 14px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('$', c.x, c.y);
+            ctx.restore();
+
+            if (Math.hypot(player.x - c.x, player.y - c.y) < player.w * 0.6 + c.r) {
+                score += 50;
+                if (tg && tg.HapticFeedback) {
+                    try { tg.HapticFeedback.impactOccurred('light'); } catch (err) {}
+                }
+                coins.splice(i, 1);
+                continue;
+            }
+            if (c.y > height + 50) coins.splice(i, 1);
+        }
+
+        score += 0.15 * dt;
+        speed += 0.002 * dt;
+        scoreEl.innerText = Math.floor(score);
+
+        animId = requestAnimationFrame(loop);
+    }
+
+    startBtn.addEventListener('click', startGame);
+</script>
+</body>
+</html>
